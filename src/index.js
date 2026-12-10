@@ -17,6 +17,7 @@ import {
   listCounterparties,
   listShipmentsByStore,
 } from "./moysklad.js";
+import { foxTg, analyzeRecipe, scaleBatch, monitorAccumulation, checkBatch, SPECS } from "./polytech/index.js";
 
 function buildServer() {
   const server = new McpServer({
@@ -188,6 +189,105 @@ function buildServer() {
       const report = await getReconciliationReport({ counterpartyName, momentFrom, momentTo });
       return { content: [{ type: "text", text: JSON.stringify(report, null, 2) }] };
     }
+  );
+
+  // ---------------- PolyTech: технологические расчёты ----------------
+  const componentSchema = z.object({
+    name: z.string().describe("Название компонента (по нему подбираются свойства из справочника)"),
+    kg: z.number().describe("Количество, кг"),
+    price: z.number().optional().describe("Цена, ₸/кг"),
+    type: z.enum(["water", "binder", "pigment", "coalescent", "cosolvent", "solvent", "silane", "additive", "monomer"]).optional().describe("Явный тип, если справочник не распознал"),
+    solids: z.number().optional().describe("Сухой остаток, доля 0–1"),
+    density: z.number().optional().describe("Плотность сухого вещества, г/см³"),
+    stage: z.string().optional().describe("Стадия загрузки (для загрузочной ведомости)"),
+  });
+  const json = (x) => ({ content: [{ type: "text", text: JSON.stringify(x, null, 2) }] });
+
+  server.tool(
+    "polytech_analyze_recipe",
+    "PolyTech: анализ рецептуры водно-дисперсионной краски — ОКП, отношение пигмент:связующее, сухой остаток, эффективный коалесцент относительно МТП дисперсии, доля силана, метанол от силана, себестоимость сырья и предупреждения технолога.",
+    {
+      components: z.array(componentSchema).describe("Компоненты рецептуры"),
+      binderMftC: z.number().optional().describe("МТП дисперсии, °C (например 50 для WA-769)"),
+      minApplicationTempC: z.number().optional().describe("Минимальная температура нанесения, °C (по умолчанию 10)"),
+      maxPvcPct: z.number().optional().describe("Предельная ОКП, % (по умолчанию 40 — промышленный пол)"),
+    },
+    async ({ components, ...options }) => json(analyzeRecipe(components, options))
+  );
+
+  server.tool(
+    "polytech_analyze_processing_plan",
+    "PolyTech: берёт техкарту из МоегоСклада (материалы и нормы), распознаёт сырьё и выполняет анализ рецептуры; по желанию подтягивает цены последней закупки товаров для себестоимости.",
+    {
+      id: z.string().describe("UUID техкарты из list_processing_plans"),
+      withPrices: z.boolean().optional().describe("Подтянуть lastPurchasePrice из справочника товаров"),
+      binderMftC: z.number().optional().describe("МТП дисперсии, °C"),
+      minApplicationTempC: z.number().optional(),
+    },
+    async ({ id, withPrices, ...options }) => {
+      const plan = await getProcessingPlanDetail(id);
+      let prices = new Map();
+      if (withPrices) {
+        const products = await listProducts({ all: true });
+        prices = new Map(products.map((p) => [p.name, p.lastPurchasePrice]));
+      }
+      const components = plan.materials.map((m) => ({ name: m.name, kg: Number(m.quantity) || 0, price: prices.get(m.name) ?? undefined }));
+      return json({ plan: { id: plan.id, name: plan.name, products: plan.products }, analysis: analyzeRecipe(components, options) });
+    }
+  );
+
+  server.tool(
+    "polytech_fox_tg",
+    "PolyTech: расчёт температуры стеклования сополимера по уравнению Фокса и средней теплоты полимеризации смеси мономеров (MMA, BA, МАК, АК, стирол, DAAM, MEMO, 2-EHA, BMA).",
+    { monomers: z.array(z.object({ name: z.string(), kg: z.number(), tgK: z.number().optional().describe("Tg гомополимера, К — если мономера нет в справочнике") })) },
+    async ({ monomers }) => json(foxTg(monomers))
+  );
+
+  server.tool(
+    "polytech_scale_batch",
+    "PolyTech: загрузочная ведомость — масштабирует рецептуру до массы партии или до объёма реактора с учётом коэффициента заполнения, с группировкой по стадиям.",
+    {
+      components: z.array(componentSchema),
+      batchKg: z.number().optional().describe("Масса партии, кг"),
+      reactorVolumeM3: z.number().optional().describe("Объём реактора/ёмкости, м³ (если batchKg не задан)"),
+      fillRatio: z.number().optional().describe("Коэффициент заполнения, по умолчанию 0,8"),
+      densityKgL: z.number().optional().describe("Плотность продукта, кг/л"),
+    },
+    async ({ components, ...opt }) => json(scaleBatch(components, opt))
+  );
+
+  server.tool(
+    "polytech_monitor_reactor",
+    "PolyTech: калориметрический контроль безопасности синтеза — по замерам температур реактора и рубашки, расхода теплоносителя и подачи мономера считает тепло реакции, накопление непрореагировавшего мономера, адиабатический подъём температуры и MTSR; выдаёт статус «норма / внимание / СТОП ПОДАЧИ».",
+    {
+      samples: z.array(z.object({
+        tMin: z.number().describe("Время от начала, мин"),
+        reactorTempC: z.number(), jacketInC: z.number(), jacketOutC: z.number(),
+        coolantFlowKgH: z.number().describe("Расход теплоносителя через рубашку, кг/ч"),
+        monomerFeedKgH: z.number().describe("Подача мономера, кг/ч"),
+        totalFeedKgH: z.number().optional().describe("Общая подача предэмульсии, кг/ч"),
+      })).min(2),
+      initialMassKg: z.number().describe("Масса начальной загрузки, кг"),
+      plannedMonomerKg: z.number().describe("Мономеры по рецептуре на партию, кг"),
+      initialMonomerKg: z.number().optional(),
+      dHpKJkg: z.number().optional().describe("Теплота полимеризации, кДж/кг (см. polytech_fox_tg)"),
+      tMaxC: z.number().optional().describe("Максимально допустимая температура, °C"),
+      coolingCapacityKW: z.number().optional().describe("Мощность охлаждения, кВт — для расчёта безопасной подачи"),
+      accumWarnPct: z.number().optional(), accumStopPct: z.number().optional(),
+    },
+    async ({ samples, ...params }) => json(monitorAccumulation(samples, params))
+  );
+
+  server.tool(
+    "polytech_check_batch",
+    `PolyTech: проверка партии по спецификации и паспорт качества. Продукты: ${Object.keys(SPECS).join(", ")}.`,
+    {
+      product: z.string().describe("Код продукта: " + Object.keys(SPECS).join(", ")),
+      batchNumber: z.string().optional(),
+      date: z.string().optional(),
+      measured: z.record(z.number()).describe("Измеренные показатели, ключи — как в спецификации (solidsPct, pH, viscosityMPas, mftC …)"),
+    },
+    async (args) => json(checkBatch(args))
   );
 
   return server;

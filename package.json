@@ -1,11 +1,12 @@
 {
   "name": "moysklad-production-mcp",
   "version": "1.0.0",
-  "description": "MCP-сервер: техкарты, производственные задания и анализ себестоимости для МоегоСклада",
+  "description": "MCP-сервер: техкарты, производственные задания и анализ себестоимости для МоегоСклада + модуль PolyTech (технологические расчёты и контроль синтеза)",
   "type": "module",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.7.0",
