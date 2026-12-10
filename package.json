@@ -6,7 +6,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "demo:reactor": "node src/polytech/acquisition/demo.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.7.0",

@@ -18,6 +18,17 @@ import {
   listShipmentsByStore,
 } from "./moysklad.js";
 import { foxTg, analyzeRecipe, scaleBatch, monitorAccumulation, checkBatch, SPECS } from "./polytech/index.js";
+import { loadCollectors } from "./polytech/acquisition/collector.js";
+import { PANEL_HTML } from "./polytech/acquisition/panel.js";
+
+// Сборщики данных реакторов (Modbus TCP). Включаются, если задан путь к конфигурации.
+const collectors = process.env.POLYTECH_REACTORS ? loadCollectors(process.env.POLYTECH_REACTORS) : new Map();
+for (const c of collectors.values()) c.start();
+function getCollector(id) {
+  const c = collectors.get(id);
+  if (!c) throw new Error(collectors.size ? `Нет реактора «${id}». Доступны: ${[...collectors.keys()].join(", ")}` : "Сбор данных не настроен: задайте POLYTECH_REACTORS (путь к config/reactors.json)");
+  return c;
+}
 
 function buildServer() {
   const server = new McpServer({
@@ -290,6 +301,33 @@ function buildServer() {
     async (args) => json(checkBatch(args))
   );
 
+  server.tool(
+    "polytech_reactor_status",
+    "PolyTech: текущее состояние реакторов по данным датчиков в реальном времени — связь с контроллером, температуры, подача, накопление мономера, MTSR, статус «норма / внимание / СТОП ПОДАЧИ», последние события. Без id — все реакторы.",
+    { id: z.string().optional().describe("ID реактора из конфигурации, например R2") },
+    async ({ id }) => json(id ? getCollector(id).status() : [...collectors.values()].map((c) => c.status()))
+  );
+
+  server.tool(
+    "polytech_reactor_start_batch",
+    "PolyTech: начать контроль новой партии на реакторе (обнуляет баланс, открывает журнал партии).",
+    {
+      id: z.string().describe("ID реактора"),
+      batchId: z.string().optional(), product: z.string().optional(),
+      initialMassKg: z.number().describe("Масса начальной загрузки, кг"),
+      plannedMonomerKg: z.number().describe("Мономеры на партию, кг"),
+      initialMonomerKg: z.number().optional(), dHpKJkg: z.number().optional(), tMaxC: z.number().optional(),
+    },
+    async ({ id, ...params }) => json(getCollector(id).startBatch(params))
+  );
+
+  server.tool(
+    "polytech_reactor_finish_batch",
+    "PolyTech: завершить партию на реакторе — итог (вердикт, максимум MTSR, конверсия) записывается в журнал.",
+    { id: z.string() },
+    async ({ id }) => json(getCollector(id).stopBatch())
+  );
+
   return server;
 }
 
@@ -297,6 +335,24 @@ const app = express();
 app.use(express.json());
 
 app.get("/health", (req, res) => res.json({ status: "ok" }));
+
+// ---------------- PolyTech: экран оператора и API реакторов ----------------
+function requireToken(req, res, next) {
+  const token = process.env.POLYTECH_API_TOKEN;
+  if (token && req.get("authorization") !== `Bearer ${token}`) return res.status(401).json({ error: "нужен токен" });
+  next();
+}
+app.get("/polytech/panel", (req, res) => res.type("html").send(PANEL_HTML));
+app.get("/polytech/reactors", (req, res) => res.json([...collectors.values()].map((c) => c.status())));
+app.get("/polytech/reactors/:id", (req, res) => {
+  try { res.json(getCollector(req.params.id).status()); } catch (e) { res.status(404).json({ error: e.message }); }
+});
+app.post("/polytech/reactors/:id/batch", requireToken, (req, res) => {
+  try { res.json(getCollector(req.params.id).startBatch(req.body || {})); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post("/polytech/reactors/:id/batch/finish", requireToken, (req, res) => {
+  try { res.json(getCollector(req.params.id).stopBatch()); } catch (e) { res.status(400).json({ error: e.message }); }
+});
 
 app.post("/mcp", async (req, res) => {
   try {

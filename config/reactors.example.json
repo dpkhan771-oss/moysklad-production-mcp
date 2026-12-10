@@ -1,0 +1,21 @@
+{
+  "reactors": [
+    {
+      "id": "R2",
+      "name": "Реактор Р-2 (дисперсия СД-45 / ПКЭ)",
+      "modbus": { "host": "192.168.1.50", "port": 502, "unitId": 1, "timeoutMs": 3000 },
+      "pollIntervalSec": 10,
+      "journalDir": "logs/reactors",
+      "tags": {
+        "reactorTempC":   { "address": 0,  "type": "float32", "wordOrder": "ABCD", "comment": "Pt100 в реакторе" },
+        "jacketInC":      { "address": 2,  "type": "float32", "comment": "Pt100 вход воды в рубашку" },
+        "jacketOutC":     { "address": 4,  "type": "float32", "comment": "Pt100 выход воды из рубашки" },
+        "coolantFlowKgH": { "address": 6,  "type": "float32", "comment": "Электромагнитный расходомер воды рубашки" },
+        "monomerFeedKgH": { "address": 8,  "type": "float32", "comment": "Расход дозирующего насоса предэмульсии × доля мономера" },
+        "totalFeedKgH":   { "address": 10, "type": "float32", "comment": "Расход предэмульсии (массовый расходомер)" }
+      },
+      "monitorDefaults": { "cpMixKJkgK": 3.6, "dHpKJkg": 600, "tMaxC": 95, "accumWarnPct": 5, "accumStopPct": 10, "coolingCapacityKW": 120 },
+      "interlock": { "enabled": false, "coil": 0, "comment": "Включать только после согласования с наладчиком ПЛК и испытаний" }
+    }
+  ]
+}
