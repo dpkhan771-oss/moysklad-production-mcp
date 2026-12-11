@@ -48,6 +48,14 @@ export const SPECS = {
       acidNumber: { label: "Кислотное число, мг KOH/г (внутренний норматив)", max: 35 },
     },
   },
+  "БМЖ-06": {
+    title: "Гидрогель влагосорбционный БМЖ-06 (полиэфир – акриловая кислота)",
+    params: {
+      alpha: { label: "Равновесная степень набухания α в воде (единицы отчёта НИР), не ниже 80 % лабораторной", min: 3148 },
+      moisturePct: { label: "Влажность, %", max: 8 },
+      fraction05to2Pct: { label: "Фракция 0,5–2 мм, %", min: 90 },
+    },
+  },
 };
 
 export function checkBatch({ product, batchNumber, date, measured, specOverride }) {
